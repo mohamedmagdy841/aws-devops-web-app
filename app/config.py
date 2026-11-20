@@ -5,23 +5,19 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     # App
     APP_NAME: str = "FastAPI AWS Cloud Demo"
-    APP_ENV: str = "development"
-    DEBUG: bool = True
+    APP_ENV: str = "production"
+    DEBUG: bool = False
     PORT: int = 8000
-    SECRET_KEY: str = "dev-insecure-secret-key-replace-in-production-32-chars-min"
+    SECRET_KEY: str = "temporary-secret-key-replace-in-env"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 1 day
 
-    # Database (PostgreSQL / AWS RDS)
+    # AWS RDS PostgreSQL
     DATABASE_URL: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/app_db"
 
-    # AWS S3
+    # AWS S3 & CloudFront CDN (Authentication uses EC2 IAM Role automatically)
     AWS_REGION: str = "us-east-1"
-    AWS_ACCESS_KEY_ID: Optional[str] = None
-    AWS_SECRET_ACCESS_KEY: Optional[str] = None
-    AWS_S3_BUCKET_NAME: Optional[str] = None
-
-    # AWS CloudFront CDN
+    AWS_S3_BUCKET_NAME: str = "demo-media-bucket"
     CDN_DOMAIN: Optional[str] = None  # e.g. https://d111111abcdef8.cloudfront.net
 
     @property
@@ -41,4 +37,3 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
-

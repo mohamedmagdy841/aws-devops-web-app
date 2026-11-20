@@ -1,44 +1,11 @@
 version: '3.8'
 
 services:
-  db:
-    image: postgres:16-alpine
-    container_name: demo_rds_postgres
-    restart: always
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgrespassword
-      POSTGRES_DB: app_db
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
-
   web:
     build: .
-    container_name: demo_fastapi_web
+    container_name: fastapi_web_app
     restart: always
-    depends_on:
-      db:
-        condition: service_healthy
-    environment:
-      APP_ENV: development
-      DEBUG: "true"
-      SECRET_KEY: local-dev-secret-key-super-secure-32-chars
-      DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@db:5432/app_db
-      AWS_REGION: us-east-1
-      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
-      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-      AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-demo-media-bucket}
-      CDN_DOMAIN: ${CDN_DOMAIN:-}
+    env_file:
+      - .env
     ports:
       - "8000:8000"
-
-volumes:
-  postgres_data:
-
