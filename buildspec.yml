@@ -1,0 +1,34 @@
+version: 0.2
+
+# AWS CodeBuild specification for building Docker image and pushing to AWS ECR
+# Used inside AWS CodePipeline (CodeCommit/GitHub -> CodeBuild -> ECR -> CodeDeploy/ECS)
+
+phases:
+  pre_build:
+    commands:
+      - echo "Logging in to Amazon ECR..."
+      - aws --version
+      - AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+      - ECR_REPO_URL="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com/${IMAGE_REPO_NAME}"
+      - aws ecr get-login-password --region ${AWS_DEFAULT_REGION} | docker login --username AWS --password-stdin ${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com
+      - IMAGE_TAG=${CODEBUILD_RESOLVED_SOURCE_VERSION:-latest}
+      - IMAGE_TAG=$(echo ${IMAGE_TAG} | cut -c 1-8)
+  build:
+    commands:
+      - echo "Build started on $(date)"
+      - echo "Building the Docker image..."
+      - docker build -t ${ECR_REPO_URL}:latest .
+      - docker tag ${ECR_REPO_URL}:latest ${ECR_REPO_URL}:${IMAGE_TAG}
+  post_build:
+    commands:
+      - echo "Build completed on $(date)"
+      - echo "Pushing the Docker images to ECR..."
+      - docker push ${ECR_REPO_URL}:latest
+      - docker push ${ECR_REPO_URL}:${IMAGE_TAG}
+      - echo "Writing image definitions file for deployment pipeline..."
+      - printf '[{"name":"%s","imageUri":"%s"}]' "${CONTAINER_NAME:-fastapi-app}" "${ECR_REPO_URL}:${IMAGE_TAG}" > imagedefinitions.json
+
+artifacts:
+  files:
+    - imagedefinitions.json
+

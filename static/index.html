@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AWS Cloud Architecture Demo | FastAPI</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div class="container">
+    <!-- Header -->
+    <header>
+      <div class="brand">
+        <div class="brand-icon">☁</div>
+        <div class="brand-text">
+          <h1>AWS Cloud Deployment Showcase</h1>
+          <p>CodePipeline • CodeBuild • CodeDeploy • ECR • S3 • CloudFront CDN • RDS PostgreSQL</p>
+        </div>
+      </div>
+      <div class="user-badge">
+        <span>👤 <strong id="user-name">Loading...</strong> <span id="user-role" style="color: #60a5fa;"></span></span>
+        <button id="logout-btn" class="btn btn-sm btn-secondary">Sign Out</button>
+      </div>
+    </header>
+
+    <!-- Cloud Architecture Status Strip -->
+    <div class="cloud-services-bar">
+      <!-- RDS Card -->
+      <div class="service-card rds">
+        <div class="service-header">
+          <span class="service-name">AWS RDS</span>
+          <span class="status-pill status-active" id="rds-status">Checking...</span>
+        </div>
+        <div class="service-value" id="rds-count">0 records</div>
+        <div class="service-detail">PostgreSQL Async Engine via asyncpg</div>
+      </div>
+
+      <!-- S3 Card -->
+      <div class="service-card s3">
+        <div class="service-header">
+          <span class="service-name">Amazon S3</span>
+          <span class="status-pill status-active">Object Store</span>
+        </div>
+        <div class="service-value" id="s3-bucket-name">Checking...</div>
+        <div class="service-detail">Origin storage for raw media assets</div>
+      </div>
+
+      <!-- CDN Card -->
+      <div class="service-card cdn">
+        <div class="service-header">
+          <span class="service-name">CloudFront CDN</span>
+          <span class="status-pill status-info" id="cdn-status">Checking...</span>
+        </div>
+        <div class="service-value">Edge Delivery</div>
+        <div class="service-detail">Global caching & low-latency distribution</div>
+      </div>
+
+      <!-- CI/CD Card -->
+      <div class="service-card cicd">
+        <div class="service-header">
+          <span class="service-name">AWS ECR & CI/CD</span>
+          <span class="status-pill status-active">Dockerized</span>
+        </div>
+        <div class="service-value">FastAPI / Uvicorn</div>
+        <div class="service-detail">Built with CodeBuild & CodePipeline</div>
+      </div>
+    </div>
+
+    <!-- Upload Card -->
+    <div id="upload-status" class="alert"></div>
+    <div class="upload-card" id="dropzone">
+      <div class="upload-icon">☁️⬆️</div>
+      <h2>Upload Media Asset</h2>
+      <p>Drag & drop image files here, or click to browse (JPEG, PNG, WebP, GIF)</p>
+      <input type="file" id="file-input" accept="image/*" style="display: none;">
+    </div>
+
+    <!-- Media Gallery Section -->
+    <div class="gallery-header">
+      <h2>Media Assets Library <span id="media-count" style="color: var(--text-muted); font-size: 16px;">(0)</span></h2>
+      <button class="btn btn-secondary btn-sm" onclick="loadMedia()">🔄 Refresh</button>
+    </div>
+
+    <div class="gallery-grid" id="media-grid">
+      <!-- Media Cards injected by app.js -->
+    </div>
+  </div>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>
+

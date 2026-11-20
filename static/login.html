@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sign In | AWS Cloud Deployment Demo</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div class="auth-wrapper">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="brand-icon" style="margin: 0 auto 12px auto;">☁</div>
+        <h2>Sign In</h2>
+        <p>AWS Cloud Architecture Showcase</p>
+      </div>
+
+      <div id="login-alert" class="alert alert-danger"></div>
+
+      <form id="login-form">
+        <div class="form-group">
+          <label for="username">Username or Email</label>
+          <input
+            type="text"
+            id="username"
+            name="username"
+            class="form-control"
+            placeholder="admin"
+            required
+            autocomplete="username"
+            autofocus
+          >
+        </div>
+
+        <div class="form-group">
+          <label for="password">Password</label>
+          <input
+            type="password"
+            id="password"
+            name="password"
+            class="form-control"
+            placeholder="••••••••"
+            required
+            autocomplete="current-password"
+          >
+        </div>
+
+        <button type="submit" id="submit-btn" class="btn" style="width: 100%; margin-top: 8px;">
+          Authenticate
+        </button>
+      </form>
+
+      <div class="code-hint">
+        <strong>Security & Token Auth:</strong><br>
+        Uses <strong>Argon2id</strong> password hashing & <strong>httpOnly</strong> JWT cookie protection.<br><br>
+        Create your admin user with:
+        <br>
+        <code>python scripts/create_admin.py</code>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const form = document.getElementById('login-form');
+    const alertBox = document.getElementById('login-alert');
+    const submitBtn = document.getElementById('submit-btn');
+
+    // If already logged in, redirect to home
+    fetch('/api/auth/me', { credentials: 'same-origin' })
+      .then(res => {
+        if (res.ok) window.location.href = '/';
+      })
+      .catch(() => {});
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      alertBox.style.display = 'none';
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Verifying...';
+
+      const username = document.getElementById('username').value.trim();
+      const password = document.getElementById('password').value;
+
+      try {
+        const response = await fetch('/api/auth/login', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          credentials: 'same-origin',
+          body: JSON.stringify({ username, password }),
+        });
+
+        if (!response.ok) {
+          const err = await response.json();
+          throw new Error(err.detail || 'Authentication failed');
+        }
+
+        // Successfully set httpOnly cookie, redirect to main application
+        window.location.href = '/';
+      } catch (err) {
+        alertBox.textContent = err.message;
+        alertBox.style.display = 'block';
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Authenticate';
+      }
+    });
+  </script>
+</body>
+</html>
+
