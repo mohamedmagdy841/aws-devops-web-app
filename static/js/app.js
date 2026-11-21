@@ -97,18 +97,21 @@ function renderMediaCard(item) {
         </div>
 
         <div class="url-box">
-          <label>CloudFront CDN URL (Cached):</label>
+          <label>CloudFront CDN URL (Cached Edge):</label>
           <a href="${item.cdn_url}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.cdn_url)}</a>
         </div>
 
         <div class="url-box">
-          <label>Amazon S3 Origin URL:</label>
+          <label>Amazon S3 Origin (Presigned URL - Secure & Private):</label>
           <a href="${item.s3_url}" target="_blank" rel="noopener noreferrer">${escapeHtml(item.s3_url)}</a>
         </div>
 
         <div class="media-actions">
           <button class="btn btn-sm btn-secondary" onclick="copyToClipboard('${item.cdn_url}', this)">
             Copy CDN Link
+          </button>
+          <button class="btn btn-sm btn-secondary" onclick="copyToClipboard('${item.s3_url}', this)">
+            Copy Presigned Link
           </button>
           <button class="btn btn-sm btn-danger" onclick="deleteMedia(${item.id})">
             Delete
@@ -155,7 +158,7 @@ async function handleFileUpload(file) {
   const uploadStatus = document.getElementById("upload-status");
   uploadStatus.style.display = "block";
   uploadStatus.className = "alert alert-info";
-  uploadStatus.textContent = `Uploading ${file.name} to AWS S3 & writing to RDS...`;
+  uploadStatus.textContent = `Uploading ${file.name} to AWS S3 & writing to RDS (generating Presigned URL)...`;
 
   const formData = new FormData();
   formData.append("file", file);
@@ -173,7 +176,7 @@ async function handleFileUpload(file) {
     }
 
     uploadStatus.className = "alert alert-info";
-    uploadStatus.textContent = "Upload successful! Cached in CDN.";
+    uploadStatus.textContent = "Upload successful! Presigned S3 & CDN URLs generated.";
     setTimeout(() => {
       uploadStatus.style.display = "none";
     }, 2500);

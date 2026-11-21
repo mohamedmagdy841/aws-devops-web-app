@@ -1,16 +1,14 @@
 # FastAPI AWS Cloud Deployment Showcase
 
-A high-performance asynchronous web application built with **FastAPI**, **SQLAlchemy (Async)**, **Alembic**, and **asyncpg**, designed as an end-to-end test case and demonstration for AWS Cloud services:
+A high-performance asynchronous web application built with **FastAPI**, **SQLAlchemy (Async)**, **Alembic**, and **asyncpg**, designed as an end-to-end production architecture showcase for AWS Cloud services with **100% Free-Tier compliant CI/CD**:
 
-- **GitHub**: Source code repository integrated with AWS CodePipeline.
-- **AWS CodeBuild**: Automated multi-stage Docker build and push to Amazon ECR (`buildspec.yml`).
-- **Amazon ECR**: Elastic Container Registry hosting the application Docker image.
-- **AWS CodeDeploy**: Pulls image directly from ECR and orchestrates container deployments on EC2 (`appspec.yml`).
-- **AWS CodePipeline**: Fully automated CI/CD pipeline (GitHub ➔ CodeBuild ➔ CodeDeploy).
-- **AWS Secrets Manager**: Secure storage for sensitive secrets (`DATABASE_URL`, `SECRET_KEY`).
-- **AWS Systems Manager (SSM) Parameter Store**: Non-sensitive application configuration.
+- **GitHub Actions**: Fully automated CI/CD pipeline triggered on push to `main` (builds Docker, pushes to ECR, and deploys to EC2).
+- **Amazon ECR**: Elastic Container Registry hosting versioned application Docker images.
+- **Amazon EC2**: Virtual server running Dockerized FastAPI behind an IAM Instance Role.
+- **AWS Secrets Manager**: Secure storage for sensitive production credentials (`DATABASE_URL`, `SECRET_KEY`).
+- **AWS Systems Manager (SSM) Parameter Store**: Non-sensitive application configuration parameters.
 - **AWS RDS (PostgreSQL)**: Managed relational database connected via `asyncpg` and SQLAlchemy async sessions.
-- **Amazon S3**: Scalable object storage for uploaded media assets.
+- **Amazon S3 (Presigned URLs)**: Private object storage for media assets with AWS SigV4 presigned URLs for secure viewing and direct uploading.
 - **Amazon CloudFront (CDN)**: Global low-latency CDN caching and delivering images stored in S3.
 
 ---
@@ -19,8 +17,8 @@ A high-performance asynchronous web application built with **FastAPI**, **SQLAlc
 
 ```
                         ┌────────────────────────────────────────────────────────┐
-                        │                 AWS CodePipeline                      │
-                        │  GitHub ──► CodeBuild (ECR) ──► CodeDeploy (EC2)       │
+                        │                 GitHub Actions CI/CD                  │
+                        │  Push main ──► Build Docker ──► ECR ──► SSH to EC2    │
                         └────────────────────────┬───────────────────────────────┘
                                                  ▼
       [ User Browser ]                   [ Amazon EC2 ]
@@ -30,12 +28,10 @@ A high-performance asynchronous web application built with **FastAPI**, **SQLAlc
              │                                   ├──► [ AWS SSM Parameter Store ] (S3, CDN, Port, etc.)
              ├─────── Auth & API Calls ──────────┼──► [ AWS RDS PostgreSQL ]
              │                                   │      (Users & Media tables)
-             │                                   └──► [ Amazon S3 Bucket ]
-             │                                          (Raw Media Assets)
-             │                                                  │
-             └──────── View Images via Cached CDN ──────────────┤
-                                                                ▼
-                                                      [ AWS CloudFront CDN ]
+             ├─────── S3 Presigned URLs ─────────┼──► [ Amazon S3 Bucket ]
+             │        (Direct & Secure GET/PUT)  │      (Private Media Assets)
+             │                                   │
+             └──────── View Images via CDN ──────┴──► [ AWS CloudFront CDN ]
 ```
 
 ---
@@ -47,7 +43,7 @@ A high-performance asynchronous web application built with **FastAPI**, **SQLAlc
 
 | Key | Description | Example Value |
 |---|---|---|
-| `DATABASE_URL` | RDS PostgreSQL connection string | `postgresql+asyncpg://postgres:YourPassword@mydb.xxx.us-east-1.rds.amazonaws.com:5432/app_db` |
+| `DATABASE_URL` | RDS PostgreSQL connection string | `postgresql+asyncpg://postgres:YourPassword@mydb.xxx.eu-north-1.rds.amazonaws.com:5432/app_db` |
 | `SECRET_KEY` | JWT signing secret key (32+ chars) | `e4b3c8f92a104f7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b` |
 
 #### Create with AWS CLI:
@@ -68,7 +64,7 @@ aws secretsmanager create-secret \
 | `/fastapi-app/APP_ENV` | Environment mode | `production` |
 | `/fastapi-app/DEBUG` | FastAPI debug mode | `false` |
 | `/fastapi-app/PORT` | Container internal port | `8000` |
-| `/fastapi-app/AWS_REGION` | AWS Region | `us-east-1` |
+| `/fastapi-app/AWS_REGION` | AWS Region | `eu-north-1` |
 | `/fastapi-app/AWS_S3_BUCKET_NAME` | Media storage S3 bucket | `my-fastapi-media-bucket` |
 | `/fastapi-app/CDN_DOMAIN` | CloudFront Distribution URL | `https://d111111abcdef8.cloudfront.net` |
 | `/fastapi-app/ALGORITHM` | JWT token algorithm | `HS256` |
@@ -79,7 +75,7 @@ aws secretsmanager create-secret \
 aws ssm put-parameter --name "/fastapi-app/APP_ENV" --value "production" --type "String" --overwrite
 aws ssm put-parameter --name "/fastapi-app/DEBUG" --value "false" --type "String" --overwrite
 aws ssm put-parameter --name "/fastapi-app/PORT" --value "8000" --type "String" --overwrite
-aws ssm put-parameter --name "/fastapi-app/AWS_REGION" --value "us-east-1" --type "String" --overwrite
+aws ssm put-parameter --name "/fastapi-app/AWS_REGION" --value "eu-north-1" --type "String" --overwrite
 aws ssm put-parameter --name "/fastapi-app/AWS_S3_BUCKET_NAME" --value "<YOUR_BUCKET_NAME>" --type "String" --overwrite
 aws ssm put-parameter --name "/fastapi-app/CDN_DOMAIN" --value "https://<YOUR_DISTRIBUTION_ID>.cloudfront.net" --type "String" --overwrite
 aws ssm put-parameter --name "/fastapi-app/ALGORITHM" --value "HS256" --type "String" --overwrite
@@ -88,31 +84,61 @@ aws ssm put-parameter --name "/fastapi-app/ACCESS_TOKEN_EXPIRE_MINUTES" --value 
 
 ---
 
-## Deployment Workflow (GitHub ➔ CodePipeline ➔ CodeDeploy)
+## Automated CI/CD Workflow (GitHub Actions)
 
-1. **GitHub**: Push your code to your GitHub repository `main` branch.
-2. **CodePipeline**:
-   - **Source**: Connected to GitHub via AWS CodeStar Connection.
-   - **Build**: AWS CodeBuild runs `buildspec.yml`:
-     - Builds Docker image and tags with commit SHA.
-     - Pushes image to Amazon ECR.
-     - Generates `image_info.env` and emits deployment revision artifact containing `appspec.yml`, `scripts/`, and `image_info.env`.
-   - **Deploy**: AWS CodeDeploy unpacks the revision on your EC2 instance:
-     - `stop_server.sh`: Gracefully stops and cleans up existing container.
-     - `start_server.sh`:
-       - Automatically queries **SSM Parameter Store** (`/fastapi-app/`) and **Secrets Manager** (`fastapi-app/secrets`) via the EC2 IAM Role.
-       - Authenticates Docker to ECR.
-       - Pulls the Docker image directly from ECR.
-       - Runs Alembic database migrations (`alembic upgrade head`).
-       - Starts the application container (`-p 80:8000`).
+The deployment pipeline is fully automated in [deploy.yml](file:///.github/workflows/deploy.yml).
+
+### Workflow Sequence:
+1. **Trigger**: Developer pushes code to the `main` branch (or triggers `workflow_dispatch`).
+2. **Build Job (`ubuntu-latest`)**:
+   - Checks out the repository.
+   - Logs into Amazon ECR via `aws-actions/amazon-ecr-login`.
+   - Builds the multi-stage Docker container and tags it with both the commit SHA and `latest`.
+   - Pushes both image tags to Amazon ECR.
+3. **Deploy Job (SSH to EC2)**:
+   - Connects to your EC2 instance securely via SSH using `appleboy/ssh-action`.
+   - Authenticates Docker with Amazon ECR using the EC2 instance's IAM Role.
+   - Pulls updated environment configuration dynamically from SSM Parameter Store and Secrets Manager.
+   - Pulls the newly built Docker image from ECR.
+   - Stops and cleans up the previous container.
+   - Runs Alembic database migrations against RDS: `docker run --rm --env-file .env <IMAGE> alembic upgrade head`.
+   - Launches the new container on port 80: `docker run -d --name fastapi-app --restart always -p 80:8000 --env-file .env <IMAGE>`.
+   - Automatically prunes dangling images older than 48 hours to preserve Free-Tier EBS disk space.
+
+### Required GitHub Repository Secrets:
+Configure these under **Settings** ➔ **Secrets and variables** ➔ **Actions**:
+
+| Secret Name | Description | Example Value |
+|---|---|---|
+| `AWS_ACCESS_KEY_ID` | IAM User key with ECR push permissions | `AKIAIOSFODNN7EXAMPLE` |
+| `AWS_SECRET_ACCESS_KEY` | IAM User secret key | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` |
+| `AWS_REGION` | AWS Region of your ECR repository | `eu-north-1` |
+| `ECR_REPOSITORY` | Amazon ECR repository name | `devops-web-app` |
+| `EC2_HOST` | Public IP or DNS of EC2 instance | `13.51.xxx.xxx` |
+| `EC2_SSH_KEY` | Private SSH key contents (`.pem`) | `-----BEGIN RSA PRIVATE KEY----- ...` |
+| `EC2_USERNAME` | SSH user | `ec2-user` |
+
+For an in-depth breakdown of all deployment options (SSH, SSM Run Command, Self-Hosted Runner), see [docs/ec2-deployment-options.md](file:///home/mohamed/workspace/fastapi_workspace/fastapi-web-app/docs/ec2-deployment-options.md).
 
 ---
 
-## EC2 IAM Role Requirements
+## Amazon S3 Presigned URLs (Security Best Practice)
 
-Your EC2 instance profile needs an IAM Policy granting access to:
-- **ECR**: `ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage`
-- **S3**: `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` for your media bucket
-- **SSM**: `ssm:GetParametersByPath`, `ssm:GetParameter`
-- **Secrets Manager**: `secretsmanager:GetSecretValue`
-- **CodeDeploy**: AWS managed policy `AWSCodeDeployRole` (for CodeDeploy service) / CodeDeploy agent on EC2.
+To adhere to AWS cloud security standards:
+- **Block All Public Access** is enabled on the Amazon S3 bucket. The bucket contains no public policies or ACLs.
+- **Presigned GET URLs**: When images are fetched via `/api/media` or uploaded, the backend generates an AWS SigV4 signed URL with a default 1-hour expiration. Only authenticated requests can view or download private objects.
+- **Presigned PUT URLs**: The backend provides `/api/media/presigned-upload-url` allowing frontend clients to upload directly to Amazon S3, eliminating file transfer bottlenecks through the EC2 FastAPI server.
+- **CloudFront CDN Integration**: When `CDN_DOMAIN` is configured, client views route through edge cache; when CDN is disabled, media links dynamically fall back to the secure presigned S3 URL.
+
+---
+
+## EC2 IAM Instance Role Requirements
+
+Your EC2 instance profile (`FastAPI-EC2-Role`) requires permissions to access:
+- **Amazon ECR**: `ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:GetDownloadUrlForLayer`, `ecr:BatchGetImage`
+- **Amazon S3**: `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` for your media bucket
+- **AWS SSM**: `ssm:GetParametersByPath`, `ssm:GetParameter`
+- **AWS Secrets Manager**: `secretsmanager:GetSecretValue`
+
+> [!NOTE]
+> All authentication on EC2 is handled automatically via IAM Instance Roles. No hardcoded credentials or external agents are needed.

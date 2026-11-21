@@ -24,7 +24,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title=settings.APP_NAME,
-    description="AWS Cloud Deployment Demo App (CodePipeline, CodeBuild, CodeDeploy, S3, CloudFront CDN, RDS, ECR)",
+    description="AWS Cloud Deployment Demo App (GitHub Actions, S3 Presigned URLs, CloudFront CDN, RDS, ECR)",
     version="1.0.0",
     lifespan=lifespan,
     docs_url="/api/docs" if settings.DEBUG else None,
