@@ -102,6 +102,9 @@ fi
 # ==============================================================================
 # 3. Authenticate Docker to Amazon ECR & Pull Image
 # ==============================================================================
+# Ensure Docker service is running
+systemctl start docker || service docker start || true
+
 echo "Authenticating Docker with Amazon ECR (${AWS_DEFAULT_REGION})..."
 ECR_REGISTRY=$(echo "${ECR_IMAGE_URI}" | cut -d'/' -f1)
 aws ecr get-login-password --region "${AWS_DEFAULT_REGION}" | docker login --username AWS --password-stdin "${ECR_REGISTRY}"

@@ -39,8 +39,9 @@ wheels/
 # Docker
 .docker/
 
-# Uploads & local media cache
+# Local media / docs / uploads
 uploads/
+docs/
 *.sqlite3
 
 # AWS

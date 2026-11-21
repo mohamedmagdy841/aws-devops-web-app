@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     # AWS S3 & CloudFront CDN (Authentication uses EC2 IAM Role automatically)
     AWS_REGION: str = "us-east-1"
-    AWS_S3_BUCKET_NAME: str = "demo-media-bucket"
+    AWS_S3_BUCKET_NAME: Optional[str] = None
     CDN_DOMAIN: Optional[str] = None  # e.g. https://d111111abcdef8.cloudfront.net
 
     @property

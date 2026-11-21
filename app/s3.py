@@ -31,6 +31,9 @@ async def upload_file_to_storage(file_bytes: bytes, filename: str, content_type:
     saved_filename, s3_key = generate_unique_key(filename)
     bucket = settings.AWS_S3_BUCKET_NAME
 
+    if not bucket:
+        raise ValueError("AWS_S3_BUCKET_NAME is not configured. Create an S3 bucket and set the parameter to enable media uploads.")
+
     s3 = get_s3_client()
     s3.put_object(
         Bucket=bucket,
