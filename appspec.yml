@@ -3,17 +3,18 @@ os: linux
 files:
   - source: /
     destination: /opt/fastapi-web-app
+permissions:
+  - object: /opt/fastapi-web-app/scripts
+    pattern: "*.sh"
+    mode: 755
+    owner: root
+    group: root
 hooks:
   ApplicationStop:
     - location: scripts/stop_server.sh
-      timeout: 30
-      runas: root
-  AfterInstall:
-    - location: scripts/install_dependencies.sh
-      timeout: 300
+      timeout: 60
       runas: root
   ApplicationStart:
     - location: scripts/start_server.sh
-      timeout: 60
+      timeout: 300
       runas: root
-

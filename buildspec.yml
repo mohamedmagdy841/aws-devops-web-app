@@ -1,7 +1,8 @@
 version: 0.2
 
-# AWS CodeBuild specification for building Docker image and pushing to AWS ECR
-# Used inside AWS CodePipeline (CodeCommit/GitHub -> CodeBuild -> ECR -> CodeDeploy/ECS)
+# AWS CodeBuild specification for:
+# 1. Building the Docker image and pushing to AWS ECR.
+# 2. Producing the CodeDeploy revision artifact for EC2 deployment.
 
 phases:
   pre_build:
@@ -16,19 +17,22 @@ phases:
   build:
     commands:
       - echo "Build started on $(date)"
-      - echo "Building the Docker image..."
+      - echo "Building Docker image ${ECR_REPO_URL}:${IMAGE_TAG}..."
       - docker build -t ${ECR_REPO_URL}:latest .
       - docker tag ${ECR_REPO_URL}:latest ${ECR_REPO_URL}:${IMAGE_TAG}
   post_build:
     commands:
       - echo "Build completed on $(date)"
-      - echo "Pushing the Docker images to ECR..."
+      - echo "Pushing Docker images to ECR..."
       - docker push ${ECR_REPO_URL}:latest
       - docker push ${ECR_REPO_URL}:${IMAGE_TAG}
-      - echo "Writing image definitions file for deployment pipeline..."
-      - printf '[{"name":"%s","imageUri":"%s"}]' "${CONTAINER_NAME:-fastapi-app}" "${ECR_REPO_URL}:${IMAGE_TAG}" > imagedefinitions.json
+      - echo "Generating image_info.env for CodeDeploy..."
+      - echo "ECR_IMAGE_URI=${ECR_REPO_URL}:${IMAGE_TAG}" > image_info.env
+      - echo "AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION}" >> image_info.env
 
 artifacts:
   files:
-    - imagedefinitions.json
-
+    - appspec.yml
+    - image_info.env
+    - scripts/stop_server.sh
+    - scripts/start_server.sh
