@@ -39,16 +39,8 @@ aws ssm get-parameters-by-path \
     echo "$(basename "$name")=$val" >> .env
 done
 
-aws secretsmanager get-secret-value \
-  --secret-id "fastapi-app/secrets" \
-  --region "${AWS_REGION}" \
-  --query "SecretString" \
-  --output text | python3 -c '
-import sys, json
-data = json.loads(sys.stdin.read())
-for k, v in data.items():
-    print(f"{k}={v}")
-' >> .env
+SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id "fastapi-app/secrets" --region "${AWS_REGION}" --query "SecretString" --output text)
+python3 -c "import sys, json; [print(f'{k}={v}') for k, v in json.loads(sys.argv[1]).items()]" "$SECRET_JSON" >> .env
 
 chmod 600 .env
 
@@ -79,4 +71,3 @@ docker image prune -af --filter "until=48h" || true
 
 echo "=== Deployment finished successfully ==="
 docker ps --filter "name=${CONTAINER_NAME}"
-
