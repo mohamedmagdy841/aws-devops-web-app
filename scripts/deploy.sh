@@ -8,7 +8,6 @@ set -euo pipefail
 CONTAINER_NAME="fastapi-app"
 HOST_PORT="80"
 CONTAINER_PORT="8000"
-HEALTH_PATH="${HEALTH_PATH:-/health}"
 AWS_REGION="${AWS_REGION:-eu-north-1}"
 ECR_REPO_NAME="${ECR_REPO_NAME:-devops-web-app}"
 
@@ -28,7 +27,7 @@ echo "Image: ${IMAGE_URI}"
 aws ecr get-login-password --region "${AWS_REGION}" \
   | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
 
-# 3. Fetch config atomically — write to a temp file first to avoid
+# 3. Fetch config atomically — write to temp file first to avoid
 #    destroying the existing .env if retrieval fails mid-way
 ENV_TMP=$(mktemp)
 trap 'rm -f "$ENV_TMP"' EXIT
@@ -71,15 +70,17 @@ docker run -d \
   --env-file /root/.env \
   "${IMAGE_URI}"
 
-# 8. Health check — wait up to 60s for the app to respond
-echo "Waiting for application health check..."
+# 8. Health check — hits /api/health and verifies status == "ok" (checks app + DB)
+echo "Waiting for application to become healthy..."
 for i in $(seq 1 12); do
-  if curl -sf "http://localhost:${HOST_PORT}${HEALTH_PATH}" > /dev/null 2>&1; then
-    echo "Health check passed (attempt ${i})"
+  RESPONSE=$(curl -sf "http://localhost:${HOST_PORT}/api/health" 2>/dev/null || true)
+  STATUS=$(echo "$RESPONSE" | python3 -c "import sys,json; print(json.load(sys.stdin).get('status',''))" 2>/dev/null || true)
+  if [ "$STATUS" = "ok" ]; then
+    echo "Health check passed (attempt ${i}): $RESPONSE"
     break
   fi
   if [ "${i}" -eq 12 ]; then
-    echo "ERROR: Application did not become healthy after 60s"
+    echo "ERROR: Health check failed after 60s. Last response: $RESPONSE"
     docker logs "${CONTAINER_NAME}" --tail 50
     exit 1
   fi
