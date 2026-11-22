@@ -46,3 +46,11 @@ uploads/
 # AWS
 .aws/
 
+# Testing & Linting
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+
+
