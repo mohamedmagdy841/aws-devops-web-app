@@ -48,6 +48,10 @@ def to_media_response(item: Media, presigned_url: Optional[str] = None) -> Media
     else:
         cdn_url = presigned_url
 
+    canonical_s3_url = item.s3_url
+    if not canonical_s3_url or "?" in canonical_s3_url:
+        canonical_s3_url = get_canonical_s3_url(item.s3_key)
+
     return MediaResponse(
         id=item.id,
         filename=item.filename,
@@ -56,7 +60,7 @@ def to_media_response(item: Media, presigned_url: Optional[str] = None) -> Media
         file_size=item.file_size,
         s3_key=item.s3_key,
         s3_url=presigned_url,
-        canonical_s3_url=item.s3_url,
+        canonical_s3_url=canonical_s3_url,
         cdn_url=cdn_url,
         uploaded_by=item.uploaded_by,
         created_at=item.created_at,
