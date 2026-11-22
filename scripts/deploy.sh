@@ -6,8 +6,9 @@
 set -euo pipefail
 
 CONTAINER_NAME="fastapi-app"
-HOST_PORT="80"
+HOST_PORT="${HOST_PORT:-8000}"
 CONTAINER_PORT="8000"
+RUN_MIGRATIONS="${RUN_MIGRATIONS:-true}"
 AWS_REGION="${AWS_REGION:-eu-north-1}"
 ECR_REPO_NAME="${ECR_REPO_NAME:-devops-web-app}"
 
@@ -57,9 +58,13 @@ docker pull "${IMAGE_URI}"
 # 5. Replace the running container (rm -f stops and removes in one step)
 docker rm -f "${CONTAINER_NAME}" 2>/dev/null || true
 
-# 6. Run database migrations
-echo "Running migrations..."
-docker run --rm --env-file /root/.env "${IMAGE_URI}" alembic upgrade head
+# 6. Run database migrations (optional, skip if running across multiple ASG instances)
+if [ "$RUN_MIGRATIONS" = "true" ]; then
+  echo "Running migrations..."
+  docker run --rm --env-file /root/.env "${IMAGE_URI}" alembic upgrade head
+else
+  echo "Skipping migrations (RUN_MIGRATIONS=$RUN_MIGRATIONS)..."
+fi
 
 # 7. Start the new container
 echo "Starting container..."
