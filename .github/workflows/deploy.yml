@@ -17,8 +17,6 @@ jobs:
   ci:
     name: Build & Push to ECR
     runs-on: ubuntu-latest
-    outputs:
-      image-uri: ${{ steps.build.outputs.image-uri }}
 
     steps:
       - name: Checkout
@@ -35,7 +33,6 @@ jobs:
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Build & push
-        id: build
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
@@ -45,7 +42,6 @@ jobs:
           docker build -t "$IMAGE" -t "$LATEST" .
           docker push "$IMAGE"
           docker push "$LATEST"
-          echo "image-uri=$IMAGE" >> "$GITHUB_OUTPUT"
 
   cd:
     name: Deploy to EC2 via SSM
@@ -59,13 +55,20 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - name: Log in to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
       - name: Deploy via SSM
         env:
-          IMAGE_URI: ${{ needs.ci.outputs.image-uri }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
           REGION: ${{ env.AWS_REGION }}
         run: |
-          # Render the deploy script — GHA vars expand here, EC2 vars are escaped with \$
+          TAG=$(echo "${{ github.sha }}" | cut -c1-8)
+          IMAGE_URI="$REGISTRY/$ECR_REPOSITORY:$TAG"
+
+          # Render deploy script — GHA vars expand here, EC2 vars escaped with \$
           cat > /tmp/deploy.sh << EOF
           #!/bin/bash
           set -euo pipefail
@@ -105,7 +108,6 @@ jobs:
           docker ps --filter "name=fastapi-app"
           EOF
 
-          # Send the whole script as a single SSM command (jq handles all escaping)
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
@@ -116,7 +118,6 @@ jobs:
 
           echo "SSM Command ID: $COMMAND_ID"
 
-          # Poll until terminal state (max 5 min)
           for i in $(seq 1 30); do
             STATUS=$(aws ssm get-command-invocation \
               --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
