@@ -5,18 +5,17 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
-permissions:
-  id-token: write
-  contents: read
-
 env:
-  AWS_REGION: ${{ secrets.AWS_REGION }}
-  ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
 
 jobs:
   ci:
     name: Build & Push to ECR
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
 
     steps:
       - name: Checkout
@@ -25,7 +24,7 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Log in to Amazon ECR
@@ -36,8 +35,7 @@ jobs:
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
-          TAG=$(echo "${{ github.sha }}" | cut -c1-8)
-          IMAGE="$REGISTRY/$ECR_REPOSITORY:$TAG"
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA"
           LATEST="$REGISTRY/$ECR_REPOSITORY:latest"
           docker build -t "$IMAGE" -t "$LATEST" .
           docker push "$IMAGE"
@@ -47,82 +45,52 @@ jobs:
     name: Deploy to EC2 via SSM
     needs: ci
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
-
-      - name: Log in to Amazon ECR
-        id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
 
       - name: Deploy via SSM
         env:
-          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          INSTANCE_ID: ${{ secrets.EC2_INSTANCE_ID }}
-          REGION: ${{ env.AWS_REGION }}
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
         run: |
-          TAG=$(echo "${{ github.sha }}" | cut -c1-8)
-          IMAGE_URI="$REGISTRY/$ECR_REPOSITORY:$TAG"
-
-          # Render deploy script — GHA vars expand here, EC2 vars escaped with \$
-          cat > /tmp/deploy.sh << EOF
-          #!/bin/bash
-          set -euo pipefail
-
-          IMAGE="$IMAGE_URI"
-          AWS_REGION="$REGION"
-          ACCOUNT_ID=\$(aws sts get-caller-identity --query Account --output text)
-          ECR_REGISTRY="\${ACCOUNT_ID}.dkr.ecr.\${AWS_REGION}.amazonaws.com"
-
-          aws ecr get-login-password --region "\${AWS_REGION}" \
-            | docker login --username AWS --password-stdin "\${ECR_REGISTRY}"
-
-          rm -f /root/.env
-          aws ssm get-parameters-by-path \
-            --path "/fastapi-app/" --recursive --with-decryption \
-            --region "\${AWS_REGION}" \
-            --query "Parameters[*].[Name,Value]" --output text \
-            | while IFS=\$'\\t' read -r name val; do
-                echo "\$(basename "\$name")=\$val" >> /root/.env
-              done
-
-          SECRET_JSON=\$(aws secretsmanager get-secret-value \
-            --secret-id "fastapi-app/secrets" --region "\${AWS_REGION}" \
-            --query "SecretString" --output text)
-          python3 -c \
-            "import sys, json; [print(f'{k}={v}') for k, v in json.loads(sys.argv[1]).items()]" \
-            "\$SECRET_JSON" >> /root/.env
-          chmod 600 /root/.env
-
-          docker pull "\$IMAGE"
-          docker stop fastapi-app 2>/dev/null || true
-          docker rm -f fastapi-app 2>/dev/null || true
-          docker run --rm --env-file /root/.env "\$IMAGE" alembic upgrade head
-          docker run -d --name fastapi-app --restart always \
-            -p 80:8000 --env-file /root/.env "\$IMAGE"
-          docker image prune -af --filter "until=48h" || true
-          docker ps --filter "name=fastapi-app"
-          EOF
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          IMAGE_URI="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com/$ECR_REPOSITORY:$GITHUB_SHA"
+          SCRIPT_B64=$(base64 -w0 scripts/deploy.sh)
 
           COMMAND_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
-            --parameters "$(jq -n --rawfile s /tmp/deploy.sh '{commands: [$s]}')" \
-            --comment "Deploy ${{ github.sha }}" \
+            --parameters "$(jq -n \
+              --arg b64 "$SCRIPT_B64" \
+              --arg uri "$IMAGE_URI" \
+              '{commands: [
+                "set -e",
+                "mkdir -p /opt/fastapi-web-app/scripts",
+                ("echo \"" + $b64 + "\" | base64 -d > /opt/fastapi-web-app/scripts/deploy.sh"),
+                "chmod +x /opt/fastapi-web-app/scripts/deploy.sh",
+                ("export IMAGE_URI=" + $uri),
+                "/opt/fastapi-web-app/scripts/deploy.sh"
+              ]}')" \
+            --comment "Deploy $GITHUB_SHA" \
             --query "Command.CommandId" \
             --output text)
 
           echo "SSM Command ID: $COMMAND_ID"
 
-          for i in $(seq 1 30); do
+          for i in $(seq 1 36); do
             STATUS=$(aws ssm get-command-invocation \
               --command-id "$COMMAND_ID" --instance-id "$INSTANCE_ID" \
               --query "StatusDetails" --output text 2>/dev/null || echo "Pending")
-
             case "$STATUS" in
               Success)
                 aws ssm get-command-invocation \

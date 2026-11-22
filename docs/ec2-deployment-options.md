@@ -23,35 +23,76 @@ AWS IAM (assumes GitHub OIDC role)
 
 ## Step 1 — Create the GitHub OIDC Identity Provider in AWS
 
-1. Open **IAM Console** → **Identity providers** → **Add provider**.
+1. Open **IAM Console → Identity providers → Add provider**.
 2. Select **OpenID Connect**.
 3. Set:
-   - **Provider URL**: `https://token.actions.githubusercontent.com`
-   - **Audience**: `sts.amazonaws.com`
-4. Click **Get thumbprint** → **Add provider**.
+   - **Provider URL:** `https://token.actions.githubusercontent.com`
+   - **Audience:** `sts.amazonaws.com`
+4. Click **Get thumbprint → Add provider**.
 
 ---
 
-## Step 2 — Create the GitHub Actions IAM Role
+## Step 2 — Get Your GitHub Immutable OIDC Subject
 
-1. **IAM Console** → **Roles** → **Create role**.
-2. **Trusted entity type**: Web identity.
-3. **Identity provider**: `token.actions.githubusercontent.com`.
-4. **Audience**: `sts.amazonaws.com`.
-5. Add a **condition** to restrict to your repo:
-   - Key: `token.actions.githubusercontent.com:sub`
-   - Condition: `StringLike`
-   - Value: `repo:YOUR_GITHUB_USERNAME/YOUR_REPO_NAME:*`
-6. Name the role: `GitHubActions-FastAPI-Role`.
+GitHub introduced a new immutable subject format that includes repository and owner IDs.
 
-### Attach these policies to the role:
+**Don't manually construct the subject using the old format.** Retrieve it directly using GitHub CLI.
 
-| Policy | Why |
+1. Make sure [GitHub CLI](https://cli.github.com/) is installed and authenticated.
+2. Open your terminal and execute:
+
+```bash
+gh api repos/YOUR_GITHUB_USERNAME/YOUR_REPO_NAME \
+  --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):ref:refs/heads/main"'
+```
+
+**Example for this project:**
+
+```bash
+gh api repos/mohamedmagdy841/aws-devops-web-app \
+  --jq '"repo:\(.owner.login)@\(.owner.id)/\(.name)@\(.id):ref:refs/heads/main"'
+```
+
+3. Copy the generated output. It should look like:
+
+```text
+repo:OWNER@OWNER_ID/REPOSITORY@REPOSITORY_ID:ref:refs/heads/main
+```
+
+> [!IMPORTANT]
+> Use the exact output in the IAM trust policy in the next step. Do not use the old format:
+>
+> `repo:OWNER/REPOSITORY:ref:refs/heads/main`
+
+---
+
+## Step 3 — Create the GitHub Actions IAM Role
+
+1. Open **IAM Console → Roles → Create role**.
+2. **Trusted entity type:** Web identity.
+3. **Identity provider:** `token.actions.githubusercontent.com`.
+4. **Audience:** `sts.amazonaws.com`.
+5. Configure the repository restrictions:
+   - **Key:** `token.actions.githubusercontent.com:sub`
+   - **Condition:** `StringEquals`
+   - **Value:** Paste the immutable subject generated in Step 2.
+
+6. Name the role:
+
+```text
+GitHubActions-FastAPI-Role
+```
+
+### Attach these policies to the role
+
+| Policy | Purpose |
 |---|---|
-| `AmazonEC2ContainerRegistryPowerUser` | Build & push images to ECR |
-| `AmazonSSMFullAccess` *(or inline below)* | Send SSM Run Commands to EC2 |
+| `AmazonEC2ContainerRegistryPowerUser` | Build and push Docker images to ECR |
+| Custom inline SSM policy | Send deployment commands to the designated EC2 instance |
 
-**Recommended: use this minimal inline policy instead of `AmazonSSMFullAccess`:**
+### Recommended: Minimal SSM inline policy
+
+Instead of `AmazonSSMFullAccess`, use a custom policy:
 
 ```json
 {
@@ -65,7 +106,7 @@ AWS IAM (assumes GitHub OIDC role)
       ],
       "Resource": [
         "arn:aws:ec2:YOUR_REGION:YOUR_ACCOUNT_ID:instance/YOUR_EC2_INSTANCE_ID",
-        "arn:aws:ssm:*:*:document/AWS-RunShellScript"
+        "arn:aws:ssm:YOUR_REGION::document/AWS-RunShellScript"
       ]
     }
   ]
@@ -73,7 +114,34 @@ AWS IAM (assumes GitHub OIDC role)
 ```
 
 > [!NOTE]
-> Copy the **Role ARN** (e.g. `arn:aws:iam::123456789012:role/GitHubActions-FastAPI-Role`) — you'll need it as a GitHub secret.
+> Depending on your SSM command and AWS configuration, additional permissions such as `ssm:ListCommandInvocations` or `ssm:GetCommand` may be needed for monitoring. Also, verify that the EC2 instance has the appropriate IAM instance profile.
+
+### Verify the IAM trust relationship
+
+After creating the role:
+
+1. Open the role.
+2. Select **Trust relationships**.
+3. Verify that:
+   - The federated principal is `token.actions.githubusercontent.com`.
+   - The audience is `sts.amazonaws.com`.
+   - The subject exactly matches the output from Step 2.
+
+### Save the Role ARN
+
+Copy the role ARN, for example:
+
+```text
+arn:aws:iam::123456789012:role/GitHubActions-FastAPI-Role
+```
+
+Add it to GitHub repository variables as:
+
+```text
+AWS_ROLE_ARN
+```
+
+You'll use it in your GitHub Actions workflow.
 
 ---
 
