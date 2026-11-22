@@ -215,42 +215,48 @@ dnf update -y
 dnf install -y docker jq
 systemctl enable --now docker
 systemctl enable --now amazon-ssm-agent
+usermod -aG docker ec2-user
 
-# 2. AWS Region & ECR Registry discovery
-AWS_REGION=$(curl -s http://169.254.169.254/latest/meta-data/placement/region || echo "eu-north-1")
+# 2. AWS Region & ECR Registry discovery (IMDSv2 compatible)
+TOKEN=$(curl -s -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 21600" || true)
+if [ -n "$TOKEN" ]; then
+  AWS_REGION=$(curl -s -H "X-aws-ec2-metadata-token: $TOKEN" http://169.254.169.254/latest/meta-data/placement/region || echo "eu-north-1")
+else
+  AWS_REGION="eu-north-1"
+fi
+
 ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+ECR_REPO_NAME="devops-web-app"
 ECR_REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-IMAGE="${ECR_REGISTRY}/devops-web-app:latest"
+IMAGE="${ECR_REGISTRY}/${ECR_REPO_NAME}:latest"
 
-# 3. Docker ECR login via IAM role
+# 3. Docker ECR login
 aws ecr get-login-password --region "${AWS_REGION}" \
   | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
 
-# 4. Pull configuration from SSM Parameter Store & Secrets Manager
+# 4. Pull config
 ENV_FILE="/root/.env"
 aws ssm get-parameters-by-path \
   --path "/fastapi-app/" --recursive --with-decryption \
   --region "${AWS_REGION}" \
-  --query "Parameters[*].[Name,Value]" --output text \
-  | while IFS=$'\t' read -r name val; do
-      echo "$(basename "$name")=$val" >> "$ENV_FILE"
-    done
+  --query "Parameters[*].[Name,Value]" --output text | while IFS=$'\t' read -r name val; do
+    echo "$(basename "$name")=$val" >> "$ENV_FILE"
+done
 
 SECRET_JSON=$(aws secretsmanager get-secret-value \
   --secret-id "fastapi-app/secrets" --region "${AWS_REGION}" \
   --query "SecretString" --output text)
 python3 -c "import sys, json; [print(f'{k}={v}') for k, v in json.loads(sys.argv[1]).items()]" "$SECRET_JSON" >> "$ENV_FILE"
-
 chmod 600 "$ENV_FILE"
 
-# 5. Pull latest container & run on port 8000
-docker pull "$IMAGE" || true
+# 5. Pull & start container
+docker pull "$IMAGE"
 docker run -d \
   --name fastapi-app \
   --restart always \
   -p 8000:8000 \
   --env-file "$ENV_FILE" \
-  "$IMAGE" || true
+  "$IMAGE"
 ```
 
 8. Click **Create launch template**.
