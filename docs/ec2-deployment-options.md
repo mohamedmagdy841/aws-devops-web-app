@@ -1,121 +1,149 @@
-# EC2 Deployment Options & GitHub Actions Setup
+# CI/CD: GitHub OIDC + AWS SSM Deployment
 
-This guide presents the options for automating Docker deployments from GitHub Actions to your AWS EC2 instance.
-
----
-
-## Deployment Options Overview
-
-| Option | Inbound Port 22 | Secrets Required | Free-Tier Friendly | Complexity | Best For |
-|---|---|---|---|---|---|
-| **1. SSH via GitHub Actions (Active)** | Yes (Port 22) | SSH Key + AWS ECR | 100% Free | Low | Simple, direct, mirrors manual steps |
-| **2. AWS Systems Manager (SSM)** | No (Port 22 closed) | AWS IAM + Instance ID | 100% Free | Medium | Enterprise security, zero open ports |
-| **3. Self-Hosted Runner on EC2** | No (Port 22 closed) | GitHub Runner Token | Consumes EC2 RAM | Medium | Private VPCs, internal pipelines |
+GitHub Actions authenticates to AWS via **OIDC** (no long-lived access keys) and deploys to EC2 via **SSM Run Command** (no open port 22).
 
 ---
 
-## Option 1: SSH via GitHub Actions (Configured & Recommended)
+## Architecture
 
-This option is pre-configured in `.github/workflows/deploy.yml`. On every push to `main`, GitHub Actions builds and pushes the image to Amazon ECR, connects to EC2 via SSH, and runs the exact deployment sequence verified in your manual tests.
-
-### Steps to Enable:
-
-1. **Configure EC2 Security Group (`fastapi-ec2-sg`)**:
-   - Ensure inbound **SSH (Port 22)** is open from `0.0.0.0/0` (or GitHub Actions IP ranges).
-
-2. **Add Repository Secrets in GitHub**:
-   Navigate to **Settings** ➔ **Secrets and variables** ➔ **Actions** ➔ **New repository secret**:
-
-   | Secret Name | Description | Example Value |
-   |---|---|---|
-   | `AWS_ACCESS_KEY_ID` | IAM User key with ECR push permissions | `AKIAIOSFODNN7EXAMPLE` |
-   | `AWS_SECRET_ACCESS_KEY` | IAM User secret key | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` |
-   | `AWS_REGION` | AWS Region of your ECR repository | `eu-north-1` |
-   | `ECR_REPOSITORY` | Amazon ECR repository name | `devops-web-app` |
-   | `EC2_HOST` | Public IP or Public DNS of your EC2 instance | `13.51.xxx.xxx` |
-   | `EC2_SSH_KEY` | Entire private `.pem` key file | `-----BEGIN RSA PRIVATE KEY----- ...` |
-   | `EC2_USERNAME` | SSH username | `ec2-user` |
-
-3. **Verify Deployment**:
-   - Push a commit to `main` (or click **Run workflow** under the **Actions** tab).
-   - The workflow will build the image, push to ECR, SSH into EC2, run migrations, and launch the container on port 80.
+```
+GitHub Actions
+  │  OIDC token (no secrets)
+  ▼
+AWS IAM (assumes GitHub OIDC role)
+  │
+  ├─► ECR  — push Docker image
+  │
+  └─► SSM Run Command ──► EC2 (SSM Agent)
+                              │  EC2 IAM role
+                              └─► ECR pull + docker compose up
+```
 
 ---
 
-## Option 2: AWS Systems Manager (SSM) Run Command
+## Step 1 — Create the GitHub OIDC Identity Provider in AWS
 
-Executes deployment commands on EC2 through the AWS Systems Manager Agent without exposing SSH port 22.
-
-### Steps:
-
-1. **Attach SSM Policy to EC2 IAM Role**:
-   - Open AWS IAM Console ➔ Roles ➔ `FastAPI-EC2-Role`.
-   - Attach policy: `AmazonSSMManagedInstanceCore`.
-
-2. **Verify SSM Agent on EC2**:
-   - SSM Agent is pre-installed on Amazon Linux 2023. Verify with:
-     ```bash
-     sudo systemctl status amazon-ssm-agent
-     ```
-
-3. **Add GitHub Secret**:
-   - `EC2_INSTANCE_ID`: Your EC2 instance ID (e.g., `i-0abcdef1234567890`).
-
-4. **Workflow Implementation**:
-   - Instead of SSH, the GitHub workflow runs:
-     ```yaml
-     - name: Deploy via AWS SSM
-       run: |
-         aws ssm send-command \
-           --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
-           --document-name "AWS-RunShellScript" \
-           --parameters 'commands=["bash /opt/fastapi-web-app/scripts/deploy.sh"]' \
-           --region "${{ secrets.AWS_REGION }}"
-     ```
+1. Open **IAM Console** → **Identity providers** → **Add provider**.
+2. Select **OpenID Connect**.
+3. Set:
+   - **Provider URL**: `https://token.actions.githubusercontent.com`
+   - **Audience**: `sts.amazonaws.com`
+4. Click **Get thumbprint** → **Add provider**.
 
 ---
 
-## Option 3: GitHub Actions Self-Hosted Runner on EC2
+## Step 2 — Create the GitHub Actions IAM Role
 
-Runs the GitHub Actions runner agent directly inside the EC2 instance. The workflow job runs locally on `runs-on: self-hosted`.
+1. **IAM Console** → **Roles** → **Create role**.
+2. **Trusted entity type**: Web identity.
+3. **Identity provider**: `token.actions.githubusercontent.com`.
+4. **Audience**: `sts.amazonaws.com`.
+5. Add a **condition** to restrict to your repo:
+   - Key: `token.actions.githubusercontent.com:sub`
+   - Condition: `StringLike`
+   - Value: `repo:YOUR_GITHUB_USERNAME/YOUR_REPO_NAME:*`
+6. Name the role: `GitHubActions-FastAPI-Role`.
 
-### Steps:
+### Attach these policies to the role:
 
-1. **Register Runner in GitHub**:
-   - Navigate to your repository ➔ **Settings** ➔ **Actions** ➔ **Runners** ➔ **New self-hosted runner**.
-   - Select **Linux** and architecture **x64**.
+| Policy | Why |
+|---|---|
+| `AmazonEC2ContainerRegistryPowerUser` | Build & push images to ECR |
+| `AmazonSSMFullAccess` *(or inline below)* | Send SSM Run Commands to EC2 |
 
-2. **Install Runner on EC2 via SSH**:
-   ```bash
-   mkdir actions-runner && cd actions-runner
-   curl -o actions-runner-linux-x64.tar.gz -L https://github.com/actions/runner/releases/download/...
-   tar xzf ./actions-runner-linux-x64.tar.gz
-   ./config.sh --url https://github.com/YOUR_USER/YOUR_REPO --token YOUR_TOKEN
-   sudo ./svc.sh install
-   sudo ./svc.sh start
-   ```
+**Recommended: use this minimal inline policy instead of `AmazonSSMFullAccess`:**
 
-3. **Workflow Implementation**:
-   ```yaml
-   deploy:
-     runs-on: self-hosted
-     steps:
-       - name: Deploy Container
-         run: /opt/fastapi-web-app/scripts/deploy.sh
-   ```
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "ssm:SendCommand",
+        "ssm:GetCommandInvocation"
+      ],
+      "Resource": [
+        "arn:aws:ec2:YOUR_REGION:YOUR_ACCOUNT_ID:instance/YOUR_EC2_INSTANCE_ID",
+        "arn:aws:ssm:*:*:document/AWS-RunShellScript"
+      ]
+    }
+  ]
+}
+```
 
 > [!NOTE]
-> On `t3.micro` or `t2.micro` instances (1 vCPU, 1 GB RAM), running a continuous background runner process uses memory. Option 1 or 2 is lighter for Free-Tier instances.
+> Copy the **Role ARN** (e.g. `arn:aws:iam::123456789012:role/GitHubActions-FastAPI-Role`) — you'll need it as a GitHub secret.
 
 ---
 
-## What the Automated Script Executes on EC2
+## Step 3 — Set Up the EC2 IAM Role for SSM + ECR
 
-Whether invoked via SSH (Option 1) or SSM (Option 2), the deployment script performs these steps:
-1. **ECR Login**: Authenticates Docker with Amazon ECR using the instance IAM role.
-2. **Fetch Config**: Pulls non-sensitive parameters from SSM (`/fastapi-app/`) and secrets from Secrets Manager (`fastapi-app/secrets`) into `.env`.
-3. **Pull Docker Image**: Pulls `${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com/${ECR_REPO_NAME}:${IMAGE_TAG}`.
-4. **Run Migrations**: Runs `docker run --rm --env-file .env ${IMAGE} alembic upgrade head` against RDS.
-5. **Restart Container**: Stops existing container, launches new container (`-p 80:8000`).
-6. **Disk Prune**: Prunes unused Docker images older than 48 hours to preserve EBS disk space.
+Your EC2 instance needs its own IAM role to receive SSM commands and pull from ECR.
 
+1. **IAM Console** → **Roles** → open `FastAPI-EC2-Role` (or create one if it doesn't exist).
+2. Attach these policies:
+
+| Policy | Why |
+|---|---|
+| `AmazonSSMManagedInstanceCore` | Allows SSM Agent to receive commands |
+| `AmazonEC2ContainerRegistryReadOnly` | Allows EC2 to pull images from ECR |
+
+3. If EC2 doesn't have an IAM role attached yet:
+   - **EC2 Console** → select your instance → **Actions** → **Security** → **Modify IAM role** → attach `FastAPI-EC2-Role`.
+
+---
+
+## Step 4 — Install & Verify SSM Agent on EC2
+
+SSM Agent is pre-installed on Amazon Linux 2023. Just verify it's running:
+
+```bash
+sudo systemctl status amazon-ssm-agent
+# If not running:
+sudo systemctl enable amazon-ssm-agent --now
+```
+
+Verify your instance appears as managed:
+- **Systems Manager Console** → **Fleet Manager** → your instance should show as **Online**.
+
+> [!IMPORTANT]
+> If the instance doesn't appear in Fleet Manager, the EC2 IAM role is missing `AmazonSSMManagedInstanceCore` or the SSM Agent is not running.
+
+---
+
+## Step 5 — Close Port 22
+
+1. **EC2 Console** → **Security Groups** → `fastapi-ec2-sg`.
+2. **Inbound rules** → delete the **SSH (Port 22)** rule.
+
+SSM connects through the AWS API — no inbound ports needed.
+
+---
+
+## Step 6 — Add GitHub Repository Secrets
+
+**Settings** → **Secrets and variables** → **Actions** → **New repository secret**:
+
+| Secret | Value |
+|---|---|
+| `AWS_ROLE_ARN` | `arn:aws:iam::YOUR_ACCOUNT_ID:role/GitHubActions-FastAPI-Role` |
+| `AWS_REGION` | `eu-north-1` |
+| `ECR_REPOSITORY` | `devops-web-app` |
+| `EC2_INSTANCE_ID` | `i-0abcdef1234567890` |
+
+> [!NOTE]
+> No `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `.pem` key, or EC2 IP needed anymore.
+
+---
+
+## What the Deployment Script Does on EC2
+
+The SSM command triggers `/opt/fastapi-web-app/scripts/deploy.sh` which:
+
+1. **ECR Login** — authenticates Docker using the EC2 IAM role (no keys).
+2. **Fetch config** — pulls params from SSM Parameter Store + Secrets Manager into `.env`.
+3. **Pull image** — pulls the new image tag from ECR.
+4. **Migrate** — runs `alembic upgrade head` via `docker run --rm`.
+5. **Restart** — stops old container, starts new one on port 80.
+6. **Prune** — removes Docker images older than 48h to save disk.

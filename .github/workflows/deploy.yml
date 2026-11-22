@@ -1,100 +1,100 @@
-name: Build and Deploy to AWS EC2
+name: CI/CD - Build, Push & Deploy
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   workflow_dispatch:
 
+permissions:
+  id-token: write   # required for OIDC
+  contents: read
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY }}
+
 jobs:
-  build-and-push:
-    name: Build & Push to Amazon ECR
+  ci:
+    name: Build & Push to ECR
     runs-on: ubuntu-latest
 
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v4
+    outputs:
+      image-tag: ${{ steps.meta.outputs.image-tag }}
+      ecr-registry: ${{ steps.login-ecr.outputs.registry }}
 
-      - name: Configure AWS Credentials
-        uses: aws-actions/configure-aws-credentials@v4
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ secrets.AWS_REGION || 'eu-north-1' }}
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
       - name: Log in to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@v2.2.0
 
-      - name: Build, Tag, and Push Docker Image
+      - name: Set image metadata
+        id: meta
+        run: echo "image-tag=$(echo ${{ github.sha }} | cut -c1-8)" >> "$GITHUB_OUTPUT"
+
+      - name: Build & push Docker image
         env:
-          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
-          ECR_REPOSITORY: ${{ secrets.ECR_REPOSITORY || 'devops-web-app' }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          TAG: ${{ steps.meta.outputs.image-tag }}
         run: |
-          IMAGE_TAG=$(echo "${{ github.sha }}" | cut -c 1-8)
-          IMAGE_URI="$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-          LATEST_URI="$ECR_REGISTRY/$ECR_REPOSITORY:latest"
+          IMAGE="$REGISTRY/$ECR_REPOSITORY:$TAG"
+          LATEST="$REGISTRY/$ECR_REPOSITORY:latest"
 
-          echo "Building Docker image: $IMAGE_URI"
-          docker build -t "$IMAGE_URI" -t "$LATEST_URI" .
+          docker build -t "$IMAGE" -t "$LATEST" .
+          docker push "$IMAGE"
+          docker push "$LATEST"
 
-          echo "Pushing images to ECR..."
-          docker push "$IMAGE_URI"
-          docker push "$LATEST_URI"
-
-  deploy:
-    name: Deploy to EC2 via SSH
-    needs: build-and-push
+  cd:
+    name: Deploy to EC2 via SSM
+    needs: ci
     runs-on: ubuntu-latest
 
     steps:
-      - name: Deploy Container on EC2
-        uses: appleboy/ssh-action@v1.2.0
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USERNAME || 'ec2-user' }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            set -e
-            AWS_REGION="${{ secrets.AWS_REGION || 'eu-north-1' }}"
-            ECR_REPO="${{ secrets.ECR_REPOSITORY || 'devops-web-app' }}"
-            IMAGE_TAG=$(echo "${{ github.sha }}" | cut -c 1-8)
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
 
-            ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-            ECR_REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
-            ECR_IMAGE="${ECR_REGISTRY}/${ECR_REPO}:${IMAGE_TAG}"
+      - name: Send SSM Run Command
+        id: ssm
+        run: |
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --parameters "commands=[\"IMAGE_TAG=${{ needs.ci.outputs.image-tag }} bash /opt/fastapi-web-app/scripts/deploy.sh\"]" \
+            --comment "Deploy ${{ github.sha }}" \
+            --query "Command.CommandId" \
+            --output text)
 
-            echo "=========================================================="
-            echo "Deploying Docker image to EC2: ${ECR_IMAGE}"
-            echo "=========================================================="
+          echo "command-id=$COMMAND_ID" >> "$GITHUB_OUTPUT"
+          echo "SSM Command ID: $COMMAND_ID"
 
-            # 1. Authenticate Docker with Amazon ECR using EC2 IAM Role
-            aws ecr get-login-password --region "${AWS_REGION}" | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+      - name: Wait for SSM command to complete
+        run: |
+          aws ssm wait command-executed \
+            --command-id "${{ steps.ssm.outputs.command-id }}" \
+            --instance-id "${{ secrets.EC2_INSTANCE_ID }}"
 
-            # 2. Fetch fresh configuration from SSM Parameter Store & Secrets Manager
-            rm -f .env
-            aws ssm get-parameters-by-path --path "/fastapi-app/" --recursive --with-decryption --region "${AWS_REGION}" --query "Parameters[*].[Name,Value]" --output text | while IFS=$'\t' read -r name val; do echo "$(basename "$name")=$val" >> .env; done
+      - name: Check SSM command result
+        run: |
+          RESULT=$(aws ssm get-command-invocation \
+            --command-id "${{ steps.ssm.outputs.command-id }}" \
+            --instance-id "${{ secrets.EC2_INSTANCE_ID }}")
 
-            SECRET_JSON=$(aws secretsmanager get-secret-value --secret-id "fastapi-app/secrets" --region "${AWS_REGION}" --query "SecretString" --output text)
-            python3 -c "import sys, json; [print(f'{k}={v}') for k, v in json.loads(sys.argv[1]).items()]" "$SECRET_JSON" >> .env
+          STATUS=$(echo "$RESULT" | jq -r '.StatusDetails')
+          echo "SSM Status: $STATUS"
+          echo "--- stdout ---"
+          echo "$RESULT" | jq -r '.StandardOutputContent'
+          echo "--- stderr ---"
+          echo "$RESULT" | jq -r '.StandardErrorContent'
 
-            chmod 600 .env
-
-            # 3. Pull the updated Docker image from ECR
-            docker pull "${ECR_IMAGE}"
-
-            # 4. Stop and remove existing container
-            docker stop fastapi-app 2>/dev/null || true
-            docker rm -f fastapi-app 2>/dev/null || true
-
-            # 5. Run database migrations against RDS
-            docker run --rm --env-file .env "${ECR_IMAGE}" alembic upgrade head
-
-            # 6. Start the updated application container
-            docker run -d --name fastapi-app --restart always -p 80:8000 --env-file .env "${ECR_IMAGE}"
-
-            # 7. Prune stale images to prevent filling EC2 free-tier disk
-            docker image prune -af --filter "until=48h" || true
-
-            # 8. Verification
-            docker ps --filter "name=fastapi-app"
-            echo "Deployment completed successfully!"
+          [ "$STATUS" = "Success" ] || exit 1
