@@ -4,10 +4,11 @@ A high-performance asynchronous web application built with **FastAPI**, **SQLAlc
 
 - **GitHub Actions**: Fully automated CI/CD pipeline triggered on push to `main` (builds Docker, pushes to ECR, and deploys to EC2).
 - **Amazon ECR**: Elastic Container Registry hosting versioned application Docker images.
-- **Amazon EC2**: Virtual server running Dockerized FastAPI behind an IAM Instance Role.
+- **Amazon EC2 Auto Scaling Group**: FastAPI instances run in public subnets behind the public Application Load Balancer. The app security group accepts application traffic only from the ALB; instances have no SSH ingress and are managed through SSM.
+- **Application Load Balancer**: Public HTTP/HTTPS entry point that forwards requests to the EC2 Auto Scaling Group.
 - **AWS Secrets Manager**: Secure storage for sensitive production credentials (`DATABASE_URL`, `SECRET_KEY`).
 - **AWS Systems Manager (SSM) Parameter Store**: Non-sensitive application configuration parameters.
-- **AWS RDS (PostgreSQL)**: Managed relational database connected via `asyncpg` and SQLAlchemy async sessions.
+- **AWS RDS (PostgreSQL)**: Managed database in private subnets, connected to the application instances via `asyncpg` and SQLAlchemy async sessions.
 - **Amazon S3 (Presigned URLs)**: Private object storage for media assets with AWS SigV4 presigned URLs for secure viewing and direct uploading.
 - **Amazon CloudFront (CDN)**: Global low-latency CDN caching and delivering images stored in S3.
 
@@ -17,21 +18,19 @@ A high-performance asynchronous web application built with **FastAPI**, **SQLAlc
 
 ```
                         ┌────────────────────────────────────────────────────────┐
-                        │                 GitHub Actions CI/CD                  │
-                        │  Push main ──► Build Docker ──► ECR ──► SSH to EC2    │
-                        └────────────────────────┬───────────────────────────────┘
-                                                 ▼
-      [ User Browser ]                   [ Amazon EC2 ]
-      (HTML5/CSS3/JS)               FastAPI Backend (Docker)
-             │                                   │
-             │           IAM Role Fetch:         ├──► [ AWS Secrets Manager ] (DATABASE_URL, SECRET_KEY)
-             │                                   ├──► [ AWS SSM Parameter Store ] (S3, CDN, Port, etc.)
-             ├─────── Auth & API Calls ──────────┼──► [ AWS RDS PostgreSQL ]
-             │                                   │      (Users & Media tables)
-             ├─────── S3 Presigned URLs ─────────┼──► [ Amazon S3 Bucket ]
-             │        (Direct & Secure GET/PUT)  │      (Private Media Assets)
-             │                                   │
-             └──────── View Images via CDN ──────┴──► [ AWS CloudFront CDN ]
+                        ┌───────────────────────────────────────────────┐
+                        │            GitHub Actions CI/CD               │
+                        │ Push main ─► Build ─► ECR ─► SSM Run Command  │
+                        └──────────────────────┬────────────────────────┘
+                                               │ OIDC / SSM
+                                               ▼
+      [ User Browser ] ──► [ Public ALB ] ──► [ EC2 ASG in public subnets ]
+                                  │                     │
+                                  │                     ├──► [ Secrets Manager ]
+                                  │                     ├──► [ SSM Parameter Store ]
+                                  │                     ├──► [ Private RDS PostgreSQL ]
+                                  │                     └──► [ Private S3 media bucket ]
+                                  └──► [ CloudFront CDN ]
 ```
 
 ---
@@ -95,30 +94,23 @@ The deployment pipeline is fully automated in [deploy.yml](file:///.github/workf
    - Logs into Amazon ECR via `aws-actions/amazon-ecr-login`.
    - Builds the multi-stage Docker container and tags it with both the commit SHA and `latest`.
    - Pushes both image tags to Amazon ECR.
-3. **Deploy Job (SSH to EC2)**:
-   - Connects to your EC2 instance securely via SSH using `appleboy/ssh-action`.
-   - Authenticates Docker with Amazon ECR using the EC2 instance's IAM Role.
-   - Pulls updated environment configuration dynamically from SSM Parameter Store and Secrets Manager.
-   - Pulls the newly built Docker image from ECR.
-   - Stops and cleans up the previous container.
-   - Runs Alembic database migrations against RDS: `docker run --rm --env-file .env <IMAGE> alembic upgrade head`.
-   - Launches the new container on port 80: `docker run -d --name fastapi-app --restart always -p 80:8000 --env-file .env <IMAGE>`.
-   - Automatically prunes dangling images older than 48 hours to preserve Free-Tier EBS disk space.
+3. **Deploy Job (SSM Run Command)**:
+   - Assumes the AWS deployment role through GitHub OIDC.
+   - Finds the in-service EC2 instances using the `ASG_NAME` repository variable.
+   - Sends migration and deployment commands through SSM; no inbound SSH or EC2 SSH key is needed.
+   - Each instance uses its IAM role to pull the image from ECR and read runtime settings from Parameter Store and Secrets Manager.
 
-### Required GitHub Repository Secrets:
+### Required GitHub Repository Variables:
 Configure these under **Settings** ➔ **Secrets and variables** ➔ **Actions**:
 
-| Secret Name | Description | Example Value |
+| Variable | Description | Example Value |
 |---|---|---|
-| `AWS_ACCESS_KEY_ID` | IAM User key with ECR push permissions | `AKIAIOSFODNN7EXAMPLE` |
-| `AWS_SECRET_ACCESS_KEY` | IAM User secret key | `wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY` |
+| `AWS_ROLE_ARN` | Terraform-managed GitHub OIDC role ARN | `arn:aws:iam::123456789012:role/terraform-demo-dev-github-actions` |
 | `AWS_REGION` | AWS Region of your ECR repository | `eu-north-1` |
 | `ECR_REPOSITORY` | Amazon ECR repository name | `devops-web-app` |
-| `EC2_HOST` | Public IP or DNS of EC2 instance | `13.51.xxx.xxx` |
-| `EC2_SSH_KEY` | Private SSH key contents (`.pem`) | `-----BEGIN RSA PRIVATE KEY----- ...` |
-| `EC2_USERNAME` | SSH user | `ec2-user` |
+| `ASG_NAME` | Terraform output naming the application Auto Scaling Group | `terraform-demo-dev-app-asg` |
 
-For an in-depth breakdown of all deployment options (SSH, SSM Run Command, Self-Hosted Runner), see [docs/ec2-deployment-options.md](file:///home/mohamed/workspace/fastapi_workspace/fastapi-web-app/docs/ec2-deployment-options.md).
+For deployment details, see [docs/ec2-deployment-options.md](docs/ec2-deployment-options.md).
 
 ---
 
